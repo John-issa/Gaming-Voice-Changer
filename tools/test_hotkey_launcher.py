@@ -859,6 +859,7 @@ if __name__ == "__main__":
     names = [d["name"] for d in sd.query_devices()]
     report = {"argv": sys.argv, "cwd": os.getcwd(), "config": data, "events": [], "stopped": 0,
               "devices_ok": data["sg_input_device"] in [names[i] for i in apis[data["sg_hostapi"]]]}
+    report["retrieval_hook"] = any(type(f).__name__ == "ImportHook" for f in sys.meta_path)
     function = "vc"
     window = sg.Window("RVC - GUI", layout=[], finalize=True)
     report["popup_event"] = sg.popup("pth missing")
@@ -909,7 +910,7 @@ class EndToEndTest(TempDirTest):
         self.engine = make_repo(self.tmp, hotkey={"toggle": TEST_COMBO, "method": "registerhotkey",
                                                   "poll_interval_ms": 30, "cue_vc": "", "cue_im": ""})
         os.makedirs(os.path.join(self.tmp, "vcgui"))
-        for name in ("hotkey_launcher.py", "app_extras.py"):
+        for name in ("hotkey_launcher.py", "app_extras.py", "diagnostics.py", "retrieval.py"):
             shutil.copy(os.path.join(REPO, "vcgui", name), os.path.join(self.tmp, "vcgui"))
         stubs = os.path.join(self.tmp, "stubs")
         os.makedirs(os.path.join(stubs, "FreeSimpleGUI"))
@@ -959,6 +960,8 @@ class EndToEndTest(TempDirTest):
         self.assertFalse([e for e in report["radio_log"] if e[0] == "strvar"])  # no Tk calls off-thread
         self.assertIn("restarting conversion", proc.stdout)
         self.assertIn("RegisterHotKey", proc.stdout)
+        self.assertIn("[retrieval] ", proc.stdout)
+        self.assertTrue(report["retrieval_hook"])  # retrieval.install() ran before the GUI's imports
         self.assertIn("voice changer OFF", proc.stdout)
 
     def test_list_devices(self):
@@ -1005,6 +1008,7 @@ class EndToEndTest(TempDirTest):
 
 
 import app_extras as ax  # noqa: E402  (vcgui is on sys.path above)
+import diagnostics as dg  # noqa: E402
 
 GROUPS = {"f0": ("pm", "rmvpe", "fcpe"), "function": ("vc", "im")}
 
@@ -1017,7 +1021,7 @@ class Element:
 
     def update(self, value=None, **kwargs):
         self.updates.append(value)
-        self.value = value
+        self.value, self.style = value, kwargs
         for group in GROUPS.values():
             if self.key in group and value is True:
                 for other in group:
@@ -1406,6 +1410,33 @@ class ExtrasTest(TempDirTest):
         self.assertNotIn(SECRET, sent)
         self.assertIn(LIVE, sent[-block:])                       # and the live voice is back
 
+    def test_mute_and_audio_stats_share_the_stream_wrapper(self):
+        class Buffer:
+            def __init__(self):
+                self.data = [0.25, 0.25]
+
+            def fill(self, value):
+                self.data = [value] * len(self.data)
+
+        ticks = [0.0]
+        diag = dg.Diagnostics(clock=lambda: ticks[0], out=lambda line: None)
+        sd = types.SimpleNamespace(Stream=type("Stream", (), {
+            "__init__": lambda s, callback=None, **k: setattr(s, "callback", callback)}))
+        ax.wrap_stream(sd, self.mute, diag)
+
+        def engine_callback(indata, outdata, frames, time, status):
+            ticks[0] += 0.03                                     # the engine takes 30 ms
+            outdata.data = [0.5, -0.5]
+
+        stream = sd.Stream(callback=engine_callback, samplerate=48000, blocksize=12000)
+        for muted, expected in ((False, [0.5, -0.5]), (True, [0, 0]), (False, [0.5, -0.5])):
+            self.mute.on = muted
+            out = Buffer()
+            stream.callback(None, out, 12000, None, None)
+            self.assertEqual(out.data, expected)                 # muting works as without the stats
+        self.assertEqual(diag.session.blocks, 3)
+        self.assertEqual([round(t) for t in diag.session.times_ms()], [30, 30])
+
     @unittest.skipUnless(__import__("importlib").util.find_spec("numpy"), "numpy not installed")
     def test_mute_onset_fades_instead_of_cutting(self):
         import numpy as np
@@ -1493,6 +1524,68 @@ class ExtrasTest(TempDirTest):
         self.assertEqual(made, [[["stock"]]])
         self.assertIn("could not add", self.out.getvalue())
 
+    # -------- audio readout
+
+    def audio_extras(self, clock):
+        diag = dg.Diagnostics(clock=clock, out=lambda line: None)
+        extras = ax.Extras(self.tmp, "ex02", self.mute, hl.load_json, hl.model_path, hl.F0_METHODS,
+                           is_running=lambda restart: self.running[0], diag=diag)
+        return extras, diag
+
+    def test_audio_row_goes_below_the_extras_row(self):
+        made = []
+
+        class Window:
+            def __init__(self, title, layout=None, finalize=False):
+                made.append(layout)
+
+        sg = types.SimpleNamespace(Window=Window, Text=lambda *a, **k: ("Text", a, k),
+                                   Combo=lambda values, **k: ("Combo", values, k),
+                                   Button=lambda text, **k: ("Button", text, k),
+                                   Checkbox=lambda text, **k: ("Checkbox", text, k))
+        extras, _ = self.audio_extras(lambda: 0.0)
+        ax.patch_layout(sg, extras)
+        sg.Window(ax.GUI_TITLE, layout=[["stock"]], finalize=True)
+        stock, row, (label, badge, text) = made[0]
+        self.assertEqual([e[0] for e in row], ["Text", "Combo", "Button", "Checkbox", "Text"])
+        self.assertEqual(label[1], ("Audio",))
+        self.assertEqual((badge[1], badge[2]["key"], badge[2]["text_color"], badge[2]["background_color"]),
+                         (("OFF",), ax.AUDIO_KEY, "white", "#757575"))
+        self.assertEqual((text[1], text[2]["key"]),
+                         (("callback times and audio errors show here after Start",), ax.AUDIO_TEXT_KEY))
+
+    def test_idle_shows_the_audio_badge_and_line(self):
+        ticks = [10.0]
+        extras, diag = self.audio_extras(lambda: ticks[0])
+        sg = extras_sg()
+        hl.patch_window(sg, hl.Toggle(), clock=FakeClock(), extras=extras)
+        window = sg.Window(initial={ax.AUDIO_KEY: "", ax.AUDIO_TEXT_KEY: ""})
+        session = diag.new_session(48000, 12000)
+        diag.opened(session, types.SimpleNamespace(samplerate=48000, blocksize=12000, latency=(0.01, 0.19)))
+        for seconds in (0.2, 0.020, 0.026):                      # the first block is left out
+            session.record(ticks[0], ticks[0] + seconds, 12000, None)
+        self.running[0] = True
+        badge, line = window[ax.AUDIO_KEY], window[ax.AUDIO_TEXT_KEY]
+        window.events = [TIMEOUT, "pitch"]
+        self.assertEqual(window.read()[0], "pitch")             # the readout never reaches the stock handler
+        self.assertEqual((badge.value, badge.style), ("OK", {"text_color": "white", "background_color": "#2e7d32"}))
+        self.assertEqual(line.value, "median 23 · p95 26 · p99 26 (10%) · worst 26 ms of 250 | "
+                                     "missed 0 · underflows 0 · overflows 0")
+        session.record(ticks[0], ticks[0] + 0.3, 12000, None)   # a missed block
+        ticks[0] += 1.0
+        window.events = [TIMEOUT, "pitch"]
+        window.read()
+        self.assertEqual((badge.value, badge.style["background_color"]), ("STUTTER", "#c62828"))
+        redraws = len(badge.updates), len(line.updates)
+        window.events = [TIMEOUT, TIMEOUT, "pitch"]              # within the second: nothing redrawn
+        window.read()
+        self.assertEqual((len(badge.updates), len(line.updates)), redraws)
+        self.running[0] = False                                  # Stop: shown at the next poll
+        window.events = [TIMEOUT, "pitch"]
+        window.read()
+        self.assertEqual(badge.value, "STOPPED")
+        self.assertTrue(line.value.startswith("last run: median 26 · "), line.value)
+
 
 class MuteHotkeyConfigTest(unittest.TestCase):
     def test_shipped_hotkey_json_has_a_valid_mute_combo(self):
@@ -1523,8 +1616,9 @@ class Element:
     def __init__(self, *args, key=None, default=None, default_value=None, **kwargs):
         self.key, self.args = key, args
         self.value = default_value if default_value is not None else default
+        self.style = {k: kwargs[k] for k in ("text_color", "background_color") if k in kwargs}
     def update(self, value=None, **kwargs):
-        self.value = value
+        self.value, self.style = value, kwargs
 
 Text = Button = Checkbox = Element
 
@@ -1557,6 +1651,7 @@ class Window:
 STUB_REALTIME_GUI_MUTE = '''
 import ctypes, json, os, threading, time
 now_dir = os.path.dirname(os.path.abspath(__file__))
+flag_vc = True  # realtime_gui's "conversion is running" flag, which the Audio row follows
 
 if __name__ == "__main__":
     import FreeSimpleGUI as sg
@@ -1571,10 +1666,15 @@ if __name__ == "__main__":
     def audio_callback(indata, outdata, frames, times, status):
         outdata.data = [0.5] * 4
 
+    class Underflow:  # sounddevice.CallbackFlags with output_underflow set
+        output_underflow = True
+        def __bool__(self):
+            return True
+
     window = sg.Window("RVC - GUI", layout=[[sg.Text("stock", key="stock")]], finalize=True)
-    stream = sd.Stream(callback=audio_callback, blocksize=4)
+    stream = sd.Stream(callback=audio_callback, samplerate=8, blocksize=4)  # 0.5 s blocks
     report = {"keys": sorted(window.AllKeysDict), "voices": window["vcgui_preset"].values,
-              "events": [], "probes": []}
+              "events": [], "probes": [], "audio": []}
 
     def drive():
         time.sleep(0.3)
@@ -1593,6 +1693,12 @@ if __name__ == "__main__":
         time.sleep(0.2)
         window.write_event_value("probe", None)
         time.sleep(0.2)
+        window.write_event_value("underflow", None)
+        time.sleep(1.6)                                 # the Audio row refreshes once a second
+        window.write_event_value("look", None)
+        window.write_event_value("close_stream", None)  # Stop: the stock stop_stream() closes it
+        time.sleep(0.3)
+        window.write_event_value("look", None)
         window.write_event_value(None, None)
 
     threading.Thread(target=drive, daemon=True).start()
@@ -1605,14 +1711,33 @@ if __name__ == "__main__":
             out = Out()
             stream.callback(None, out, 4, None, None)
             report["probes"].append(out.data)
+        elif event == "underflow":
+            stream.callback(None, Out(), 4, None, Underflow())
+        elif event == "close_stream":
+            flag_vc = False
+            stream.close()
+        elif event == "look":
+            badge, text = window["vcgui_audio"], window["vcgui_audio_text"]
+            report["audio"].append([badge.value, badge.style.get("background_color"), text.value])
     report["mute_box"] = window["vcgui_mute"].value
     with open(os.path.join(now_dir, "report.json"), "w") as f:
         json.dump(report, f)
 '''
 
 
+STUB_STREAM = '''
+class Stream:
+    def __init__(self, callback=None, samplerate=None, blocksize=None, **kwargs):
+        self.callback, self.samplerate, self.blocksize = callback, samplerate, blocksize
+        self.latency = (0.01, 0.02)
+    def close(self):
+        self.callback = None
+'''
+
+
 class MuteEndToEndTest(EndToEndTest):
-    """The real launcher with a stub engine that opens an sd.Stream: mute by hotkey, unmute by checkbox."""
+    """The real launcher with a stub engine that opens an sd.Stream: mute by hotkey, unmute by checkbox,
+    an underflow in the Audio row, and the summary when the stream is closed."""
 
     def setUp(self):
         super().setUp()
@@ -1622,7 +1747,7 @@ class MuteEndToEndTest(EndToEndTest):
         stubs = os.path.join(self.tmp, "stubs")
         files = {os.path.join(stubs, "FreeSimpleGUI", "__init__.py"): STUB_FREESIMPLEGUI_ROW,
                  os.path.join(stubs, "sounddevice.py"): FAKE_SOUNDDEVICE.format(devices=DEVICES)
-                 + "\nclass Stream:\n    def __init__(self, callback=None, **kwargs):\n        self.callback = callback\n",
+                 + STUB_STREAM,
                  os.path.join(self.engine, "realtime_gui.py"): STUB_REALTIME_GUI_MUTE}
         for path, text in files.items():
             with open(path, "w", encoding="utf-8") as f:
@@ -1637,12 +1762,31 @@ class MuteEndToEndTest(EndToEndTest):
         self.assertIn("ex02 - " + read_json(os.path.join(self.tmp, "config", "presets", "ex02.json"))["label"],
                       report["voices"])
         self.assertEqual(report["probes"], [[0, 0, 0, 0], [0.5, 0.5, 0.5, 0.5]])
-        self.assertEqual(report["events"], ["probe", "probe"])  # the mute event never reaches the engine
-        self.assertFalse(report["mute_box"])
+        self.assertEqual(report["events"], ["probe", "probe", "underflow", "look", "close_stream", "look"])
+        self.assertFalse(report["mute_box"])                    # the mute event never reaches the engine
         self.assertIn("[mute] cable muted", proc.stdout)
         self.assertIn("[mute] cable unmuted", proc.stdout)
         if report["mute_listener"]:
             self.assertIn("mutes/unmutes the cable (RegisterHotKey)", proc.stdout)
+        for key in ("vcgui_audio", "vcgui_audio_text"):
+            self.assertIn(key, report["keys"])
+        (running, stopped) = report["audio"]
+        self.assertEqual(running[:2], ["STUTTER", "#c62828"])  # the underflow, shown within the second
+        self.assertIn("underflows 1", running[2])
+        self.assertTrue(running[2].endswith("\ndelay may have grown since Start: Stop/Start resets it"), running[2])
+        self.assertEqual(stopped[:2], ["STOPPED", "#757575"])
+        self.assertTrue(stopped[2].startswith("last run: median "), stopped[2])
+        self.assertNotIn("\n", stopped[2])                     # no delay hint once stopped
+        self.assertIn("[audio] stream open: 4 frames at 8 Hz = 500 ms blocks, limit 350 ms, "
+                      "PortAudio latency in 10.0 ms, out 20.0 ms", proc.stdout)
+        stops = [line for line in proc.stdout.splitlines() if line.startswith("[audio] stopped: ")]
+        self.assertEqual(len(stops), 1, proc.stdout)
+        self.assertIn("3 blocks of 500 ms", stops[0])
+        self.assertIn("output underflows 1, input overflows 0", stops[0])
+        with open(os.path.join(self.tmp, "captures", "audio-sessions.log"), encoding="utf-8") as f:
+            logged = f.read().splitlines()
+        self.assertEqual(len(logged), 1)
+        self.assertTrue(logged[0].endswith(" ex02 | " + stops[0][len("[audio] stopped: "):]), logged[0])
 
     # the inherited end-to-end tests run against the original stubs, not these
     test_launch_hotkey_toggles_without_stopping_stream = None

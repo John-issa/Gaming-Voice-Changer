@@ -7,8 +7,10 @@ Run it with the engine's bundled Python (scripts/launch.ps1 does this for you):
 Stdlib only, plus the engine's own sounddevice and FreeSimpleGUI. No engine file is
 modified: the launcher writes engine/configs/config.json (the file the GUI itself
 saves), patches FreeSimpleGUI.Window.read in memory, and runs realtime_gui.py via runpy.
-The Voice / Save settings / Mute cable row comes from app_extras.py. The hotkeys only
-listen; they never send input to any window.
+The Voice / Save settings / Mute cable row comes from app_extras.py, the Audio row below it
+(callback times, underflows, overflows) from diagnostics.py; how the engine reads the voice
+index (no second copy of it, a minimum nprobe, skipped-block counts) from retrieval.py.
+The hotkeys only listen; they never send input to any window.
 """
 
 import argparse
@@ -31,6 +33,8 @@ except ImportError:  # only the cue sounds need it
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I doesn't add the script dir
 import app_extras  # noqa: E402
+import diagnostics  # noqa: E402
+import retrieval  # noqa: E402
 from app_extras import GUI_TITLE  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -742,9 +746,12 @@ def main(argv=None):
         import FreeSimpleGUI as sg
         toggle = Toggle(hotkey.get("cue_vc", ""), hotkey.get("cue_im", ""))
         mute = app_extras.Mute(hotkey.get("cue_mute", ""), hotkey.get("cue_unmute", ""), play=play_cue)
-        if not app_extras.wrap_stream(sd, mute):
-            print("[mute] unavailable: sounddevice has no Stream class")
-        extras = app_extras.Extras(REPO, args.preset, mute, load_json, model_path, F0_METHODS)
+        diag = diagnostics.Diagnostics(index_stats=retrieval.stats,
+                                       log_path=os.path.join(REPO, "captures", "audio-sessions.log"))
+        if not app_extras.wrap_stream(sd, mute, diag):
+            print("[mute] unavailable (and no audio stats): sounddevice has no Stream class")
+        extras = app_extras.Extras(REPO, args.preset, mute, load_json, model_path, F0_METHODS, diag=diag)
+        diag.context = lambda: extras.active  # the preset, for the session log
         app_extras.patch_layout(sg, extras)
         patch_window(sg, toggle, extras=extras)
         start_hotkey(hotkey, toggle.fire)
@@ -760,8 +767,11 @@ def main(argv=None):
     print(f"Input  : {cfg['sg_input_device']}")
     print(f"Output : {cfg['sg_output_device']}  ({cfg['sg_hostapi']})")
     print(f"Wrote  : {path}")
+    print(f"Stats  : {diag.log_path} (one summary line per conversion run)")
     print("Click 'Start audio conversion' in the RVC window to begin. "
-          "Voice, Save settings and Mute cable are in its bottom row.")
+          "Voice, Save settings and Mute cable are in its bottom row, the Audio check below them.")
+    if retrieval.install():
+        retrieval.start_reporter()
     run_gui(engine)
     return 0
 

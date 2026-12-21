@@ -45,22 +45,23 @@ it again to unmute. Ctrl+Alt+V is not a mute: in `im` teammates hear your real v
 **If you use push to talk anyway:** the converted voice reaches the cable later than you speak and
 Overwatch has no release delay, so releasing the key on your last word cuts it off. Keep holding it
 after you stop speaking for at least the delay `scripts\measure-delay.ps1` reports
-([perf-testing.md](perf-testing.md#4-measure-the-delay-measure-delayps1)): about 3 s at the
-defaults ([why](tuning.md#what-to-expect-from-the-delay)). That is why Open Mic plus Mute cable is the
-practical choice. The binding is in **Options > Controls** (it may be called VOICE CHAT: PUSH TO TALK).
+([perf-testing.md](perf-testing.md#4-measure-the-delay-measure-delayps1)): roughly 0.6 s at the
+defaults, an estimate until you measure it ([why](tuning.md#what-to-expect-from-the-delay)). That
+is why Open Mic plus Mute cable is the practical choice. The binding is in **Options > Controls**
+(it may be called VOICE CHAT: PUSH TO TALK).
 
 ## Frame-rate cap (required)
 
-The voice model shares the GPU and must convert each "Sample length" (0.75 s by default) before the
-next is due. Uncapped, the game keeps the GPU busy, "Inference time (ms)" jumps and your voice
-stutters. A cap leaves spare GPU time. Choose it once, before the [perf-testing.md](perf-testing.md) baseline:
+The voice model shares the GPU and must convert each "Sample length" (0.25 s by default) before the
+next is due. Uncapped, the game keeps the GPU busy, the conversion time per chunk jumps and your
+voice stutters. A cap leaves spare GPU time. Choose it once, before the [perf-testing.md](perf-testing.md) baseline:
 
 1. With the voice changer off, set **FRAME RATE** to **CUSTOM** at its highest value (NVIDIA says up
    to 600 FPS). Play your Practice Range route once with a capture running and note the Avg FPS.
 2. Set the cap clearly below that and above 120 FPS (the target is 1% lows of at least 120 FPS).
    Use the same cap for the baseline and the conversion runs.
-3. With the voice changer on, check "Inference time (ms)" during fights against the 70% rule in
-   [tuning.md](tuning.md#reading-inference-time-ms-and-algorithmic-delaysms).
+3. With the voice changer on, check that the Audio row at the bottom of the RVC window stays OK
+   during fights, not NEAR LIMIT or STUTTER ([what the badges mean](tuning.md#the-audio-row)).
 4. If it misses, follow the "Game performance misses the target" steps in
    [the tuning loop](tuning.md#the-tuning-loop). If you lower the cap there, redo the baseline.
 

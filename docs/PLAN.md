@@ -155,7 +155,7 @@ Technique: a lighter "mixed" voice with forward resonance converts far better th
 ### 5. Overwatch setup, tuning loop, acceptance
 - **Overwatch settings:**
   - Voice Chat Devices = Default Devices (alternative: Comms, with CABLE Output as the default communication device).
-  - **Open Mic.** With push-to-talk, hold the key past the end of speech for at least the measured delay (about 0.4 s at the starting values), because there is no release delay and the converted tail would be clipped. *(Since changed: about 3 s at the current defaults, so Open Mic plus the Mute cable hotkey is the practical choice; see [overwatch.md](overwatch.md#open-mic-and-the-push-to-talk-tail).)*
+  - **Open Mic.** With push-to-talk, hold the key past the end of speech for at least the measured delay (about 0.4 s at the starting values), because there is no release delay and the converted tail would be clipped. *(Since changed: roughly 0.6 s estimated at the current defaults, not yet measured live, so Open Mic plus the Mute cable hotkey is the practical choice; see [overwatch.md](overwatch.md#open-mic-and-the-push-to-talk-tail).)*
   - **Frame-rate cap** (required for RVC while gaming).
   - Reflex on.
 - **Tuning loop, one step at a time:**
@@ -166,10 +166,11 @@ Technique: a lighter "mixed" voice with forward resonance converts far better th
   - **1% lows ≥ 120 FPS**
   - no recurring stutter
   - GUI inference time under ~70% of block_time during fights
-  - stable end-to-end voice delay **≤ ~300 ms**, measured with `measure-delay.ps1`: FFmpeg records the raw mic and CABLE Output together, you say one short, sharp "ta!", and `silencedetect` onset times give the offset. *(Since dropped: the user chose quality-first timing, and the delay is now about 3 s; see [tuning.md](tuning.md#what-to-expect-from-the-delay).)*
+  - stable end-to-end voice delay **≤ ~300 ms**, measured with `measure-delay.ps1`: FFmpeg records the raw mic and CABLE Output together, you say one short, sharp "ta!", and `silencedetect` onset times give the offset. *(Since dropped: the user chose quality-first timing; the delay at the current defaults is an estimate until it is measured live; see [tuning.md](tuning.md#what-to-expect-from-the-delay).)*
 
 ### Fallbacks (only if Step 5 acceptance fails)
 - **B: VCClient**, benchmarked with the same voice and the same Step 5 tests. Adopt it only if it passes.
+  - *(Since changed, 2026-12-20: VCClient 3.0.0 was trialled offline and sits in `downloads\vcclient3`; raw passthrough is `PATCH /api/v1/settings` with `{"passthrough":true}`. See [perf-testing.md](perf-testing.md#optional-the-vcclient-300-trial). The lines below are the original plan.)*
   - Use v1.5.3.18a (open source). The add-on switches to its REST API: `POST http://127.0.0.1:18888/update_settings`, `key=passThrough`, `val=true|false`.
   - Block inbound port 18888 in the firewall.
   - Alternatives:

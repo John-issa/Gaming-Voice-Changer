@@ -13,6 +13,8 @@ event handler, which would stop the stream on any event it doesn't know.
   "locked": true (a reference setup) is never written: Save refuses and changes no file.
 - Mute: sounddevice.Stream is subclassed so the engine's callback runs as usual and its output is
   then zeroed: true silence on the cable in both vc and im mode, while the engine keeps running.
+- Audio: the same subclass times every callback and counts PortAudio's status flags
+  (diagnostics.py); a second added row shows it, with a coloured badge, and stopping prints a summary.
 - Pitch: the stock pitch slider (-16..16) gets PITCH_RANGE, so +18 and the like are reachable live.
 
 This module doesn't import hotkey_launcher (which runs as __main__); it gets load_json/model_path
@@ -32,6 +34,7 @@ except ImportError:  # only the error beep needs it
 
 GUI_TITLE = "RVC - GUI"
 PRESET_KEY, SAVE_KEY, MUTE_KEY, STATUS_KEY = "vcgui_preset", "vcgui_save", "vcgui_mute", "vcgui_status"
+AUDIO_KEY, AUDIO_TEXT_KEY = "vcgui_audio", "vcgui_audio_text"  # the readout's badge and detail line
 EVENTS = frozenset((PRESET_KEY, SAVE_KEY, MUTE_KEY))
 F0_KEYS = ("pm", "rmvpe", "fcpe")
 VOICE_KEYS = ("pitch", "formant", "index_rate", "rms_mix_rate")  # + f0method: saved to the preset
@@ -127,14 +130,16 @@ def fade_out(outdata):
         outdata.fill(0)
 
 
-def wrap_stream(sd, mute):
+def wrap_stream(sd, mute, diag=None):
     """Make every sd.Stream silent while muted, and the engine deaf to what was said meanwhile.
 
     The engine's callback still runs (its state keeps advancing, so unmuting is clean), but for
     every block captured while muted - including the block in which unmute lands - it gets silence
     as input, and its output is zeroed. Otherwise the ~0.2-0.75 s the engine holds in its buffers
-    would put speech from the muted period on the cable right after unmute. Idempotent. Returns
-    False if sd has no Stream."""
+    would put speech from the muted period on the cable right after unmute.
+    With diag (a diagnostics.Diagnostics), each stream also gets a fresh Session that times every
+    callback and counts its status flags; closing the stream prints the summary. Idempotent.
+    Returns False if sd has no Stream."""
     base = getattr(sd, "Stream", None)
     if base is None:
         return False
@@ -143,24 +148,52 @@ def wrap_stream(sd, mute):
 
     class MutableStream(base):
         _vcgui_mute = mute
+        _vcgui_session = None
 
         def __init__(self, *args, callback=None, **kwargs):
+            session = clock = None
             if callback is not None:
                 inner = callback
                 was_muted = [False]
+                if diag is not None:
+                    session = diag.new_session(kwargs.get("samplerate"), kwargs.get("blocksize"))
+                    clock = diag.clock
 
                 def callback(indata, outdata, frames, time, status):
-                    deaf = mute.on or mute.sticky
-                    mute.sticky = mute.on
-                    inner(silence(indata) if deaf and indata is not None else indata, outdata, frames, time, status)
-                    if mute.on:
-                        if was_muted[0]:
-                            outdata.fill(0)
-                        else:
-                            fade_out(outdata)
-                    was_muted[0] = mute.on
+                    start = clock() if session is not None else 0.0
+                    try:
+                        deaf = mute.on or mute.sticky
+                        mute.sticky = mute.on
+                        inner(silence(indata) if deaf and indata is not None else indata, outdata, frames, time, status)
+                        if mute.on:
+                            if was_muted[0]:
+                                outdata.fill(0)
+                            else:
+                                fade_out(outdata)
+                        was_muted[0] = mute.on
+                    finally:
+                        if session is not None:
+                            session.record(start, clock(), frames, status)
 
             super().__init__(*args, callback=callback, **kwargs)
+            if session is not None:
+                self._vcgui_session = session
+                try:
+                    diag.opened(session, self)
+                except Exception as e:  # the stats must never keep the stream from starting
+                    print(f"[audio] stats unavailable for this stream: {e!r}")
+
+        def close(self, *args, **kwargs):
+            try:
+                close = getattr(super(), "close", None)
+                if close is not None:
+                    return close(*args, **kwargs)
+            finally:
+                if self._vcgui_session is not None:
+                    try:
+                        diag.closed(self._vcgui_session)
+                    except Exception as e:
+                        print(f"[audio] no summary for this stream: {e!r}")
 
     sd.Stream = MutableStream
     return True
@@ -184,19 +217,22 @@ def beep():
 
 
 class Extras:
-    """The Voice / Save settings / Mute cable row and its event handling (GUI thread only)."""
+    """The Voice / Save settings / Mute cable row, the Audio readout row and their event handling
+    (GUI thread only)."""
 
     def __init__(self, repo, active, mute, load_json, model_path, f0_methods=F0_KEYS,
-                 is_running=engine_running, alert=beep):
+                 is_running=engine_running, alert=beep, diag=None):
         self.repo, self.active, self.mute = repo, active, mute
         self.load_json, self.model_path, self.f0_methods = load_json, model_path, f0_methods
-        self.is_running, self.alert = is_running, alert
+        self.is_running, self.alert, self.diag = is_running, alert, diag
         self.presets = list_presets(repo, load_json)
         self.labels = dict(self.presets)
         self.displays = [self.display(pid) for pid, _ in self.presets]
         self.ids = {self.display(pid): pid for pid, _ in self.presets}
         self.loading = None     # preset id whose model the stock start is (re)loading
         self.shown_mute = None  # what the checkbox shows, to catch hotkey changes
+        self.shown_audio = None  # what the Audio row shows
+        self.audio_failed = False
 
     def display(self, pid):
         label = self.labels.get(pid, "")
@@ -211,6 +247,18 @@ class Extras:
                 sg.Button("Save settings", key=SAVE_KEY),
                 sg.Checkbox("Mute cable", key=MUTE_KEY, default=self.mute.on, enable_events=True),
                 sg.Text("", key=STATUS_KEY, size=(28, 1))]
+
+    def rows(self, sg):
+        """The rows added below the stock window: the row above and, with diagnostics, the Audio row."""
+        rows = [self.row(sg)]
+        if self.diag is not None:
+            self.shown_audio = self.diag.readout(running=False)
+            badge, fg, bg, text = self.shown_audio
+            rows.append([sg.Text("Audio"),
+                         sg.Text(badge, key=AUDIO_KEY, size=(11, 1), justification="center",
+                                 text_color=fg, background_color=bg),
+                         sg.Text(text, key=AUDIO_TEXT_KEY, size=(120, 2))])  # 2 lines: wraps, never clips
+        return rows
 
     def attach(self, window):
         """After the window is built: don't let the mouse wheel over the Voice list switch voices."""
@@ -242,7 +290,7 @@ class Extras:
         return None
 
     def idle(self, window, values, restart):
-        """Every poll timeout: follow mute hotkey presses and finished voice loads."""
+        """Every poll timeout: follow mute hotkey presses and finished voice loads, refresh the Audio row."""
         if self.mute.on != self.shown_mute:
             box = el(window, MUTE_KEY)
             if box is not None:
@@ -253,6 +301,30 @@ class Extras:
         if self.loading and self.is_running(restart):
             self.status(window, f"{self.loading} ready")
             self.loading = None
+        if self.diag is not None:
+            self.show_audio(window, self.is_running(restart))
+
+    def show_audio(self, window, running):
+        """The Audio row: recomputed by diag at most once a second, redrawn only when it changes."""
+        try:
+            shown = self.diag.readout(running)
+        except Exception as e:
+            if not self.audio_failed:
+                print(f"[audio] readout failed: {e!r}")
+            self.audio_failed = True
+            return
+        if shown is None or shown == self.shown_audio:
+            return
+        self.shown_audio = shown
+        badge, fg, bg, text = shown
+        for key, args, kwargs in ((AUDIO_KEY, (badge,), {"text_color": fg, "background_color": bg}),
+                                  (AUDIO_TEXT_KEY, (text,), {})):
+            element = el(window, key)
+            if element is not None:
+                try:
+                    element.update(*args, **kwargs)
+                except Exception:
+                    pass
 
     def on_flip(self):
         """After the vc/im hotkey: if the cable is muted, say so (the game has focus: sound only)."""
@@ -420,7 +492,7 @@ def widen_pitch(layout):
 
 
 def patch_layout(sg, extras):
-    """Add the extras row to the bottom of the RVC window and widen its pitch slider; other windows
+    """Add the extras rows to the bottom of the RVC window and widen its pitch slider; other windows
     (popups) are untouched."""
     original = sg.Window.__init__
 
@@ -432,7 +504,7 @@ def patch_layout(sg, extras):
             except Exception as e:
                 print(f"[extras] could not widen the pitch slider (stays -16..16): {e!r}")
             try:
-                kwargs["layout"] = kwargs["layout"] + [extras.row(sg)]
+                kwargs["layout"] = kwargs["layout"] + extras.rows(sg)
             except Exception as e:
                 ours = False
                 print(f"[extras] could not add the Voice/Save/Mute row: {e!r}")

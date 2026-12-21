@@ -1,6 +1,6 @@
 # Gaming Voice Changer
 
-A real-time voice changer for gaming on Windows. It converts your headset mic into another voice (by default `ex02`, a natural English female voice trained for this project; two more trained voices, `ears-p033` and `ears-p105`, are in the Voice list) and hands the result to games as an ordinary microphone. It is set up for Overwatch (formerly Overwatch 2) voice chat, and it works with any app that records from the default Windows mic. Nothing is re-implemented: it assembles free tools (the official RVC realtime GUI, RVC voice models and the VB-CABLE virtual audio cable) and adds one small add-on for voice presets, two hotkeys and a Voice / Save settings / Mute cable row in the window. The signal chain, with the Windows WASAPI device names from the development PC (as `launch.bat -ListDevices` prints them):
+A real-time voice changer for gaming on Windows. It converts your headset mic into another voice (by default `ex02`, a natural English female voice trained for this project; two more trained voices, `ears-p033` and `ears-p105`, are in the Voice list) and hands the result to games as an ordinary microphone. It is set up for Overwatch (formerly Overwatch 2) voice chat, and it works with any app that records from the default Windows mic. Nothing is re-implemented: it assembles free tools (the official RVC realtime GUI, RVC voice models and the VB-CABLE virtual audio cable) and adds one small add-on for voice presets, two hotkeys, a Voice / Save settings / Mute cable row and an Audio health row in the window. The signal chain, with the Windows WASAPI device names from the development PC (as `launch.bat -ListDevices` prints them):
 
 ```text
 Headset mic: Microphone (Chat-Audeze Maxwell), 48 kHz
@@ -10,7 +10,7 @@ Headset mic: Microphone (Chat-Audeze Maxwell), 48 kHz
   -> Overwatch voice chat (Open Mic), or any app that uses the default mic
 
 Game sound and cue sounds: Speakers (Game-Audeze Maxwell) = Windows default playback device
-Add-on (inside the GUI process): presets, voice switching, Save settings, converted voice <-> raw mic, cable mute, cue sounds
+Add-on (inside the GUI process): presets, voice switching, Save settings, converted voice <-> raw mic, cable mute, cue sounds, Audio row, index rows on demand
 ```
 
 ## Requirements
@@ -20,7 +20,7 @@ Add-on (inside the GUI process): presets, voice switching, Save settings, conver
 | Windows 11 | Developed on Windows 11 Pro. The scripts use the built-in Windows PowerShell, `curl.exe` and `tar.exe`. 7-Zip is optional: it unpacks faster, and without it `tar.exe` skips a few files with non-ASCII names that the engine doesn't need. |
 | NVIDIA GPU | The pinned engine is the NVIDIA build for cards older than the RTX 50 series. Developed on an RTX 4080 SUPER (16 GB). |
 | Disk space | About 25 GB free during setup: the 7.8 GB archive, about 15 GB of unpacked engine and 1.5 GB of VCTK voices (1.3 GB more for the optional `vctk-all-f`). You can delete the archive afterwards. The custom voices are not downloaded and come from your backup or a rebuild ([docs/custom-voice.md](docs/custom-voice.md)): the default `ex02` takes 2.4 GB more (a rebuild needs about 50 GB free while it runs), `ears-p033` and `ears-p105` about 0.5 GB each. |
-| RAM | `ex02` loads a 2.3 GB voice index, which takes about 4.5 GB of RAM while the voice changer runs. `ears-p033` and `ears-p105` take about 0.8 GB each, the single-speaker VCTK voices less (the optional `vctk-all-f` about 2.5 GB). |
+| RAM | `ex02` loads a 2.2 GiB voice index, which takes about 2.2 GiB of RAM while the voice changer runs (measured offline; the add-on reads the index rows it needs instead of keeping a second copy, [details](docs/tuning.md#how-the-index-is-read)). `ears-p033` and `ears-p105` take at most about 0.8 GB each, the single-speaker VCTK voices less, the optional `vctk-all-f` at most about 2.5 GB (figures from before rows on demand; not re-measured). |
 | Headset mic | The defaults match the Audeze Maxwell boom mic. Another mic needs one edit in `config/audio.json` (see [Troubleshooting](#troubleshooting)). |
 | VB-CABLE | Free virtual audio cable (donationware, no account). You install it in Quick start step 3. |
 | ASCII-only folder | The RVC GUI rejects model paths with non-ASCII characters, so keep this repo in a folder whose full path is plain ASCII. |
@@ -89,16 +89,30 @@ Run the commands from the repo folder in a normal (not administrator) terminal. 
 3. Keep the console window open: it shows hotkey messages and errors, and closing it closes the voice changer. If a start fails, it stays open so you can read the error.
 4. To stop, click **Stop audio conversion** or close the window.
 
-The add-on puts a row at the bottom of the RVC window:
+The add-on puts two rows at the bottom of the RVC window:
 
 - **Voice:** switches to another preset ([Switching voices](#switching-voices)).
 - **Save settings:** writes the current Pitch, Formant, Index Rate, loudness factor and pitch algorithm to the active preset, and Response threshold, Sample length, Fade length and Extra inference time to `config/audio.json` (or to the preset, if it sets that key). It never writes model paths, devices or labels, and keeps the files' layout. A locked preset (`"locked": true`, like `ex02-reference`) is never written, not even the timing in `config/audio.json`.
 - **Mute cable:** silence on the cable, also on Ctrl+Alt+M ([The hotkeys](#the-hotkeys)).
 - **Status text:** what the last action did, for example `Saved`, `No changes`, `Save failed` (with a beep), `Reference is locked`, `Muted` or `ex02 ready`.
+- **Audio** (the second row): a coloured badge that says whether the audio keeps up. Green `OK` is what you want; `NEAR LIMIT`, `DELAY?`, `STUTTER` or `NO AUDIO` means something needs a look. Next to it are the recent chunk times and the error counts since Start. Each Stop prints an `[audio] stopped: ...` summary in the console and adds the same line to `captures\audio-sessions.log`. What each badge means and what to do: [docs/tuning.md](docs/tuning.md#the-audio-row).
 
-Changes made in the window last only if you click **Save settings**; otherwise every launch re-applies `config/audio.json` and the preset ([Keep your changes](docs/tuning.md#keep-your-changes)). Some controls apply live and others restart the stream ([docs/tuning.md](docs/tuning.md#starting-values)). At the defaults (Sample length 0.25) the game hears you roughly 0.6 seconds after you speak; `ex02-reference` keeps the original 0.75 (roughly 1.1 s) for comparison. Both are estimates until measured on the real chain ([why, and how to shorten it](docs/tuning.md#what-to-expect-from-the-delay)).
+Changes made in the window last only if you click **Save settings**; otherwise every launch re-applies `config/audio.json` and the preset ([Keep your changes](docs/tuning.md#keep-your-changes)). Some controls apply live and others restart the stream ([docs/tuning.md](docs/tuning.md#starting-values)). At the defaults (Sample length 0.25) the game hears you roughly 0.6 seconds after you speak; `ex02-reference` keeps the original 0.75 (roughly 1.1 s) for comparison. Both are estimates until measured on the real chain ([why](docs/tuning.md#what-to-expect-from-the-delay)). To try a shorter one, see [below](#try-a-shorter-delay-optional).
 
 Other `launch.bat` options: `-ListPresets`, `-ListDevices`, `-NoCudaGraph` (turns CUDA Graph off for one run; [docs/tuning.md](docs/tuning.md#cuda-graph-and--nocudagraph)) and `-Log <file>` (also appends the console output to that file).
+
+### Try a shorter delay (optional)
+
+The defaults stay as they are until you have listened to the alternatives and tried them in a match. If you want your voice to arrive sooner, this is the suggested first try: Fade length 0.08 instead of 0.15. Offline it brings the voice out about 70 ms earlier and measured about the same as the default, except a few more weakened word starts after a pause. It has not been tried live or listened to yet. The one-minute trial:
+
+1. Start as usual on a normal voice such as `ex02`, not `ex02-reference` (it is locked).
+2. In the RVC window, move **Fade length** from 0.15 to 0.08. Conversion stops and restarts by itself about 0.8 s after you let go.
+3. Say callouts with hard starts ("push B", "pick top", "coming"), then talk normally for 20 seconds. Listen with [Listen to this device](docs/windows-audio.md#6-hear-yourself-while-tuning-listen-to-this-device) or in a voice-chat test, and check that the [Audio row](docs/tuning.md#the-audio-row) stays `OK`.
+4. If it sounds fine, click **Save settings**. This writes `crossfade_length` 0.08 to `config/audio.json`, for every voice except `ex02-reference`.
+
+To go back, move **Fade length** to 0.15 and click **Save settings**, or set `crossfade_length` back to 0.15 in `config/audio.json`.
+
+An optional second step, for about 100 ms in all: Sample length 0.20 with Fade length 0.10, then **Save settings** (to go back: 0.25 and 0.15). Don't go shorter than that: [what was measured](docs/tuning.md#what-to-expect-from-the-delay). To compare these settings blind first, listen to the pack in `captures\fade-block-ab` (start with its `index.txt`).
 
 ## The hotkeys
 
@@ -186,8 +200,10 @@ The launcher rewrites `engine\configs\config.json` at every start: the engine's 
 - **A download stopped or failed:** run the same script again; it resumes and skips files that already verify. If the error says to delete a file (a full-size file whose SHA256 doesn't match), delete it first. If it says to run without `-SkipDownload`, drop that switch.
 - **`pth_path has non-ASCII characters, which the RVC GUI rejects`:** move the repo to a folder whose full path is plain ASCII, for example `C:\Tools\Gaming-Voice-Changer`. A non-ASCII Windows user name causes this too if the repo is in your user folder.
 - **A hotkey doesn't fire in game:** set `"method": "poll"` in `config/hotkey.json` and relaunch ([The hotkeys](#the-hotkeys)).
-- **Crackles, stutter or choppy voice:** raise "Sample length" one step ([docs/tuning.md](docs/tuning.md#the-tuning-loop)). If it also crackles in `im` (no conversion), try the [VAC Lite fallback](docs/windows-audio.md#fallback-vac-lite-if-vb-cable-crackles).
-- **Words cut in and out:** check that "Response threshold" is at -60 (gate off), then that "Inference time (ms)" stays well below the Sample length ([docs/tuning.md](docs/tuning.md#the-tuning-loop)).
+- **Crackles, stutter or choppy voice:** check the Audio row: `STUTTER` means a chunk came late, the cable got a gap or mic audio was dropped. If you shortened Sample length or Fade length, go back; otherwise raise "Sample length" one step ([docs/tuning.md](docs/tuning.md#the-tuning-loop)). If it also crackles in `im` (no conversion), try the [VAC Lite fallback](docs/windows-audio.md#fallback-vac-lite-if-vb-cable-crackles).
+- **The Audio row shows `NEAR LIMIT`, `DELAY?` or `NO AUDIO`:** what each means and what to do is in [docs/tuning.md](docs/tuning.md#the-audio-row).
+- **Words cut in and out:** check that "Response threshold" is at -60 (gate off), then that the Audio row stays `OK` ([docs/tuning.md](docs/tuning.md#the-tuning-loop)).
+- **Back to the known-good setup:** stock index handling (`ON_DEMAND = False` and `MIN_NPROBE = 0` at the top of `vcgui\retrieval.py`, then relaunch; [details](docs/tuning.md#how-the-index-is-read)) plus the locked `ex02-reference` preset.
 - **The voice sounds gender-neutral, too much like you, or robotic:** [docs/tuning.md](docs/tuning.md#it-sounds-gender-neutral-or-too-much-like-you) has a step list for each.
 - **Conversion errors out or sounds broken:** try `launch.bat -NoCudaGraph` once ([docs/tuning.md](docs/tuning.md#cuda-graph-and--nocudagraph)).
 - **Your antivirus flags a file:** keep protection on and never run the engine as administrator. `install-engine.ps1` only unpacks an archive whose SHA256 matches the pinned upstream file; handle that one file in the antivirus's own quarantine screen.
@@ -198,10 +214,10 @@ The launcher rewrites `engine\configs\config.json` at every start: the engine's 
 |---|---|
 | [docs/windows-audio.md](docs/windows-audio.md) | VB-CABLE install, 48 kHz, default devices, hearing yourself, back to the real mic, audio-device errors. |
 | [docs/overwatch.md](docs/overwatch.md) | Voice chat devices, Open Mic, the push-to-talk tail, frame-rate cap, Reflex, the in-game hotkey check. |
-| [docs/tuning.md](docs/tuning.md) | Starting values, what each control does, the delay, the pitch formula, voice technique, the tuning loop, keeping changes. |
+| [docs/tuning.md](docs/tuning.md) | Starting values, what each control does, how the index is read, the Audio row, the delay and how to shorten it, the pitch formula, voice technique, the tuning loop, keeping changes. |
 | [docs/voices-and-licenses.md](docs/voices-and-licenses.md) | The voices and their licenses, adding voices, optional anime-style extras and their rules, excluded sources. |
 | [docs/custom-voice.md](docs/custom-voice.md) | The custom voices `ex02`, `ears-p033` and `ears-p105`: what they are, backing them up, how they were made, how to rebuild them, the dev tools. |
-| [docs/perf-testing.md](docs/perf-testing.md) | Baseline and acceptance runs, delay measurement with `scripts\measure-delay.ps1`, offline test, results tables. |
+| [docs/perf-testing.md](docs/perf-testing.md) | Baseline and acceptance runs (FrameView, the Audio row, delay measurement with `scripts\measure-delay.ps1`), the optional VCClient 3.0.0 trial, the offline test, offline results, results tables. |
 | [docs/landscape.md](docs/landscape.md) | Dated log of alternatives checked against this stack, and what would change each verdict. Re-check periodically. |
 | [docs/PLAN.md](docs/PLAN.md) | Design decisions and the fallbacks (VCClient, CPU-only Beatrice v2). |
 | [CREDITS.md](CREDITS.md) | Attribution for the engine, the voices, the custom voices' training data (Expresso, EARS) and pretrain, and the tools. |
@@ -215,10 +231,14 @@ launch.bat                     starts the voice changer (runs scripts\launch.ps1
 config/                        your settings and the pinned download manifests (table above)
 scripts/                       install-engine.ps1, get-models.ps1, launch.ps1, measure-delay.ps1 (FFmpeg delay test), common.ps1 (shared helpers)
 vcgui/hotkey_launcher.py       the add-on: preset merge, device matching, hotkeys
-vcgui/app_extras.py            the add-on's Voice / Save settings / Mute cable row
+vcgui/app_extras.py            the add-on's Voice / Save settings / Mute cable row and Audio row
+vcgui/diagnostics.py           the Audio row's numbers, the [audio] console lines and captures\audio-sessions.log
+vcgui/retrieval.py             how the engine reads the voice index (rows on demand, nprobe at least 4; switches at the top)
 tools/test_hotkey_launcher.py  tests for vcgui\ (run with python; stubs, no engine, devices or internet)
+tools/test_diagnostics.py      tests for vcgui\diagnostics.py (run with python)
+tools/test_retrieval.py        tests for vcgui\retrieval.py (run with python)
 tools/test_scripts.py          tests for scripts\ (run with python; local fixtures, 7-Zip and FFmpeg tests skip if missing)
-tools/rt_render.py             renders a WAV through the realtime engine path offline, for A/B tests of settings and voices
+tools/rt_render.py             renders a WAV through the realtime engine path offline, for A/B tests of settings and voices (--seed for sample-exact A/B; --index-rows and --min-nprobe override the retrieval switches)
 tools/artifact_scan.py         counts clicks, spikes, dropouts, block-edge artifacts and pitch wobble in a recording
 tools/expresso_prep.py         builds the ex02 training folder from the Expresso tar
 tools/ears_prep.py             builds the ears-p033 / ears-p105 training folders from the EARS zips

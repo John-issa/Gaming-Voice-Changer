@@ -16,7 +16,7 @@ Its files, in `models\ex02\`:
 | `ex02t48_e200_s133600.pth` | The model, epoch 200 | 57.6 MB |
 | `added_IVF13764_Flat_nprobe_4_ex02t48full_v2.index` | The full retrieval index | 2.32 GB |
 
-The full index makes the engine hold about 4.5 GB more RAM and adds about 11 ms per block (a CPU faiss search) compared with the WebUI's usual small index.
+The full index takes about 2.2 GiB of RAM and adds about 10 ms per block (a CPU faiss search; measured offline as Index Rate 0.5 against 0, [details](tuning.md#index-rate)).
 
 If the files are missing, `launch.bat` stops with:
 
@@ -70,7 +70,7 @@ These two voices were trained the same way as `ex02`, each on a single speaker o
 | `ears-p033` ("EARS p033 - custom female voice (low register)") | p033, female, her voice around 128 Hz | 7 | `ears-p033_e200_s27000.pth`, `added_IVF3463_Flat_nprobe_4_ears-p033full_v2.index` | 0.48 GB |
 | `ears-p105` ("EARS p105 - custom male voice") | p105, male, around 86 Hz, close to the owner's own voice | 0 | `ears-p105_e200_s25400.pth`, `added_IVF3085_Flat_nprobe_4_ears-p105full_v2.index` | 0.44 GB |
 
-Both presets use Formant 0.0, Index Rate 0.5, loudness factor 0.75 and `rmvpe`. Each index takes about 0.8 GB of RAM while that voice runs (about twice the file, as with `ex02`).
+Both presets use Formant 0.0, Index Rate 0.5, loudness factor 0.75 and `rmvpe`. Each index takes at most about 0.8 GB of RAM while that voice runs (a figure from before the add-on stopped keeping a second copy of the index; not re-measured).
 
 How they were made:
 

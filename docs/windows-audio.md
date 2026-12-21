@@ -53,7 +53,7 @@ Check these devices. The mic and both cable sides must match; on the development
 
 Only the WASAPI rate, the **Default Format** set here, counts. If a tool shows the same devices at 44100 Hz under MME or DirectSound, ignore it: the launcher uses only Windows WASAPI.
 
-If you turn on "Exclusive WASAPI device" to shorten the delay ([tuning.md](tuning.md#what-to-expect-from-the-delay)), the engine takes the mic and CABLE Input for itself, so no other app can use the mic while conversion runs. Leave **Allow applications to take exclusive control of this device** ticked on the **Advanced** tab of both (the Windows default). The launcher skips its sample-rate check in that mode.
+If you turn on "Exclusive WASAPI device" to try for a shorter delay (not measured; [tuning.md](tuning.md#what-to-expect-from-the-delay)), the engine takes the mic and CABLE Input for itself, so no other app can use the mic while conversion runs. Leave **Allow applications to take exclusive control of this device** ticked on the **Advanced** tab of both (the Windows default). The launcher skips its sample-rate check in that mode.
 
 ## 3. Turn off enhancements and Voice clarity; set Communications to "Do nothing"
 
@@ -100,7 +100,7 @@ This plays exactly what games receive from CABLE Output into your headset.
 3. Under **Playback through this device:**, choose `Speakers (Game-Audeze Maxwell)` by name. Never choose CABLE Input, and don't choose **Default Playback Device** either: whenever CABLE Input is the default playback device, CABLE Output loops back into CABLE Input (feedback into your mic).
 4. Click **Apply**.
 
-You hear your converted voice late, about 3 s at the defaults; that is the voice changer's delay ([tuning.md](tuning.md#what-to-expect-from-the-delay)). Untick **Listen to this device** before a match.
+You hear your converted voice late, roughly 0.6 s at the defaults (an estimate); that is the voice changer's delay ([tuning.md](tuning.md#what-to-expect-from-the-delay)). Untick **Listen to this device** before a match.
 
 ## 7. Check that the engine sees the devices
 
@@ -138,7 +138,7 @@ For a different mic, put substrings of its name, as `launch.bat -ListDevices` pr
 
 ## Fallback: VAC Lite if VB-CABLE crackles
 
-First rule out the voice changer: the first fix for crackles is a larger "Sample length" ([tuning.md](tuning.md#the-tuning-loop)). If it still crackles with the hotkey on "Input voice monitor" (raw mic, no conversion), suspect the cable.
+First rule out the voice changer: if the [Audio row](tuning.md#the-audio-row) shows STUTTER, the stream fell behind or got a gap, and the first fix is a larger "Sample length" ([tuning.md](tuning.md#the-tuning-loop)). If it still crackles with the hotkey on "Input voice monitor" (raw mic, no conversion), suspect the cable.
 
 The fallback is Virtual Audio Cable Lite 4.71 by Eugene Muzychenko:
 

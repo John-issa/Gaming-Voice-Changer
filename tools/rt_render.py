@@ -1,20 +1,27 @@
 """Dev tool: render a WAV through the RVC realtime path offline, one block at a time.
 
 Replicates start_vc(), prewarm_cuda_graph() and audio_callback() of engine\\realtime_gui.py
-(2.3.260718) without audio devices or the GUI, so settings can be A/B-tested deterministically.
+(2.3.260718) without audio devices or the GUI. Without --seed, renders are not reproducible: the
+vocoder draws random noise and sine phases, so give both runs of an A/B the same --seed. Compare
+decoded audio samples. A WAV's PEAK timestamp can differ even when every sample matches.
 Run it with the engine's own Python (it needs torch, librosa and the engine's modules):
 
     engine\\runtime\\python.exe tools\\rt_render.py in.wav out.wav --preset vctk-p231 --set rms_mix_rate=1
 
 Settings = config\\audio.json "settings" <- the preset's "settings" <- --set overrides (same keys as
 the GUI's config.json). --no-cuda-graph sets RVC_CUDA_GRAPH=0, like launch.bat -NoCudaGraph.
-Timing: like realtime_gui.py it pins OMP_NUM_THREADS=4. Use --realtime (one block per block_time)
-for live-like inference times: back to back the GPU stays clocked up and blocks run ~5x faster than
-live. Measured on the RTX 4080 SUPER: paced p50 ~110 ms, max ~155 ms per 0.25 s block, unchanged by
-CPU thread count or background CPU load. The audio output doesn't depend on pacing.
+Timing matches realtime_gui.py's OMP_NUM_THREADS=4. Use --realtime to pace one block per
+block_time. Back-to-back renders can keep GPU clocks higher. Paced on the RTX 4080 SUPER (ex02,
+full index, block 0.25, no game, 2026-12-20): median 22.3-27.4 ms and worst 58.6-74.0 ms per
+block across runs, plus one unexplained 626 ms stall. Neither mode includes the live audio
+devices, so use scripts\\measure-delay.ps1 to measure mic-to-cable delay.
+Index retrieval goes through vcgui\\retrieval.py, as live: --index-rows and --min-nprobe override its
+ON_DEMAND / MIN_NPROBE switches (--index-rows copy --min-nprobe 0 is the engine's stock retrieval).
 Writes out.wav (mono, device rate) and out.json: settings, the model and index file names (and the
-number of vectors the engine loaded from the index), per-block inference seconds, SOLA offsets and
-the gain the rms mix applied (max per block), plus a summary.
+number of vectors the engine loaded from the index), the seed, the retrieval path and nprobe used,
+process memory after loading and at the end, per-block inference seconds, SOLA offsets, the gain the
+rms mix applied (max per block), index search ms and whether the engine skipped the index, plus a
+summary.
 """
 
 import argparse
@@ -26,6 +33,8 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENGINE = os.path.join(REPO, "engine")
 BOOL_KEYS = ("I_noise_reduce", "O_noise_reduce")
+sys.path.insert(0, os.path.join(REPO, "vcgui"))
+import retrieval  # noqa: E402
 
 
 def load_settings(preset, overrides):
@@ -203,6 +212,49 @@ class Renderer:
         return outdata, stats
 
 
+def process_memory():
+    """This process's private bytes and working set in MiB, current and peak (Windows), or None."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+                (name, ctypes.c_size_t) for name in (
+                    "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+                    "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage",
+                    "PeakPagefileUsage", "PrivateUsage")]
+
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi = ctypes.WinDLL("psapi")
+        psapi.GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD)
+        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+        c = Counters()
+        c.cb = ctypes.sizeof(c)
+        if not psapi.GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(c), c.cb):
+            return None
+    except (AttributeError, OSError):
+        return None
+    mib = 2 ** 20
+    return {"private": round(c.PrivateUsage / mib, 1), "peak_private": round(c.PeakPagefileUsage / mib, 1),
+            "working_set": round(c.WorkingSetSize / mib, 1), "peak_working_set": round(c.PeakWorkingSetSize / mib, 1)}
+
+
+def retrieval_info(rvc):
+    """retrieval.stats() for the loaded index; for the stock path, its nprobe; None if none is loaded."""
+    info = retrieval.stats()
+    if info is not None or not hasattr(rvc, "index"):
+        return info
+    import faiss
+    try:
+        nprobe = int(faiss.extract_index_ivf(rvc.index).nprobe)
+    except Exception:
+        nprobe = None
+    return {"index": os.path.basename(rvc.index_path), "vectors": int(rvc.index.ntotal), "path": "stock",
+            "nprobe": nprobe, "stored_nprobe": nprobe}
+
+
 def summarize(blocks, block_time):
     import numpy as np
     secs = np.array([b["seconds"] for b in blocks[1:]] or [0.0])  # block 0 includes one-off captures
@@ -215,6 +267,12 @@ def summarize(blocks, block_time):
         "blocks_over_70pct": int((secs > 0.7 * block_time).sum()),
         "blocks_over_100pct": int((secs > block_time).sum()),
     }
+    if blocks and "index_skipped" in blocks[0]:
+        search = np.array([b["search_ms"] for b in blocks[1:]] or [0.0])
+        summary.update(blocks_index_skipped=sum(b["index_skipped"] for b in blocks),
+                       search_ms_p50=round(float(np.percentile(search, 50)), 2),
+                       search_ms_p95=round(float(np.percentile(search, 95)), 2),
+                       search_ms_max=round(float(search.max()), 2))
     gains = [b["gain_max"] for b in blocks if "gain_max" in b]
     if gains:
         g = np.array(gains)
@@ -236,6 +294,14 @@ def main(argv=None):
     parser.add_argument("--realtime", action="store_true",
                         help="pace blocks like the live stream (one per block_time) instead of back to back, "
                              "so GPU/CPU clocks idle between blocks as they do live")
+    parser.add_argument("--index-rows", choices=("on-demand", "copy"),
+                        default="on-demand" if retrieval.ON_DEMAND else "copy",
+                        help="read matched index rows on demand, or keep the engine's full copy "
+                             "(default: vcgui/retrieval.py ON_DEMAND)")
+    parser.add_argument("--min-nprobe", type=int, default=retrieval.MIN_NPROBE,
+                        help="search at least this many IVF lists, 0 = the index file's nprobe "
+                             "(default: vcgui/retrieval.py MIN_NPROBE)")
+    parser.add_argument("--seed", type=int, help="seed torch's random numbers, for sample-exact A/B renders")
     args = parser.parse_args(argv)
     cfg = load_settings(args.preset, args.set)
     inp, out = os.path.abspath(args.input), os.path.abspath(args.output)
@@ -247,12 +313,17 @@ def main(argv=None):
     os.chdir(ENGINE)
     sys.path.insert(0, ENGINE)
     sys.argv = [sys.argv[0]]  # configs/config.py parses sys.argv
+    retrieval.install(args.index_rows == "on-demand", args.min_nprobe)  # before infer.rtrvc is imported
     import librosa
     import numpy as np
     import soundfile as sf
+    import torch
 
+    if args.seed is not None:
+        torch.manual_seed(args.seed)
     audio, _ = librosa.load(inp, sr=args.samplerate, mono=True)
     r = Renderer(cfg, args.samplerate)
+    memory_after_load = process_memory()
     n = r.block_frame
     audio = np.concatenate([audio, np.zeros(-len(audio) % n + n, dtype=np.float32)])  # flush the tail
     chunks, blocks = [], []
@@ -261,7 +332,12 @@ def main(argv=None):
     for i in range(0, len(audio), n):
         if args.realtime:
             next_due += period
+        before = retrieval.stats()
         o, s = r.process(audio[i:i + n])
+        after = retrieval.stats()
+        if after is not None and before is not None:
+            s["index_skipped"] = after["skipped"] > before["skipped"]
+            s["search_ms"] = round(after["search_ms"] - before["search_ms"], 3)
         chunks.append(o)
         blocks.append(s)
         if args.realtime:
@@ -270,7 +346,9 @@ def main(argv=None):
     result = {"input": inp, "settings": {k: v for k, v in cfg.items() if k not in ("pth_path", "index_path")},
               "model": os.path.basename(cfg["pth_path"]), "index": os.path.basename(cfg["index_path"]) if os.path.isfile(cfg["index_path"]) else None,
               "index_vectors": r.rvc.index.ntotal if hasattr(r.rvc, "index") else None,  # None: not loaded
-              "cuda_graph": not args.no_cuda_graph,
+              "retrieval": retrieval_info(r.rvc),  # path, nprobe and counters (incl. the warm-up search)
+              "memory_mib": {"after_load": memory_after_load, "end": process_memory()},
+              "cuda_graph": not args.no_cuda_graph, "seed": args.seed,
               "realtime_pacing": args.realtime,
               "block_frame": n, "samplerate": args.samplerate,
               "summary": summarize(blocks, cfg["block_time"]), "blocks": blocks}
